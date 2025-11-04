@@ -290,52 +290,57 @@ endfunction
 
 command! -nargs=0 TodoSync call todo#sync()
 function! todo#sync() abort
-  let result = s:details_parse()
+  let _view = winsaveview()
+  try
+    let result = s:details_parse()
 
-  let warn_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "warn"'))
-  let fatal_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "fatal"'))
-  for e in result.errors
-    let sev = e.severity
-    let id = get(e, 'id', '')
-    let lnum = get(e, 'lnum', 0)
-    let reason = e.reason
-    echom printf('[todo][%s] %s %s (ln=%d)', sev, empty(id) ? '-' : id, reason, lnum)
-  endfor
+    let warn_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "warn"'))
+    let fatal_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "fatal"'))
+    for e in result.errors
+      let sev = e.severity
+      let id = get(e, 'id', '')
+      let lnum = get(e, 'lnum', 0)
+      let reason = e.reason
+      echom printf('[todo][%s] %s %s (ln=%d)', sev, empty(id) ? '-' : id, reason, lnum)
+    endfor
 
-  if fatal_cnt > 0
-    echom printf('[todo] synced: 0 (fatal=%d warn=%d)', fatal_cnt, warn_cnt)
-    return 0
-  endif
-
-  let details_range = s:heading_block_range(2, 'DETAILS')
-  let has_details = details_range.ok
-
-  let updated = 0
-  for lnum in range(1, line('$'))
-    if has_details && lnum >= details_range.start && lnum <= details_range.end
-      continue
+    if fatal_cnt > 0
+      echom printf('[todo] synced: 0 (fatal=%d warn=%d)', fatal_cnt, warn_cnt)
+      return 0
     endif
 
-    let text = getline(lnum)
-    if text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+T\d\{5}\>'
-      let id = matchstr(text, '\<T\d\{5}\>')
-      if has_key(result.items, id)
-        let kvs = result.items[id]
-        let checkbox = empty(get(kvs, 'done', '')) ? '[ ]' : '[x]'
-        let due_val = get(kvs, 'due', '')
-        let due = empty(due_val) ? '----------' : due_val
-        let title = get(kvs, 'title', '')
-        let new_line = printf('- %s %s %s %s', checkbox, id, due, title)
-        if new_line !=# text
-          call setline(lnum, new_line)
-          let updated += 1
+    let details_range = s:heading_block_range(2, 'DETAILS')
+    let has_details = details_range.ok
+
+    let updated = 0
+    for lnum in range(1, line('$'))
+      if has_details && lnum >= details_range.start && lnum <= details_range.end
+        continue
+      endif
+
+      let text = getline(lnum)
+      if text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+T\d\{5}\>'
+        let id = matchstr(text, '\<T\d\{5}\>')
+        if has_key(result.items, id)
+          let kvs = result.items[id]
+          let checkbox = empty(get(kvs, 'done', '')) ? '[ ]' : '[x]'
+          let due_val = get(kvs, 'due', '')
+          let due = empty(due_val) ? '----------' : due_val
+          let title = get(kvs, 'title', '')
+          let new_line = printf('- %s %s %s %s', checkbox, id, due, title)
+          if new_line !=# text
+            call setline(lnum, new_line)
+            let updated += 1
+          endif
         endif
       endif
-    endif
-  endfor
+    endfor
 
-  echom printf('[todo] synced: %d (fatal=%d warn=%d)', updated, fatal_cnt, warn_cnt)
-  return updated
+    echom printf('[todo] synced: %d (fatal=%d warn=%d)', updated, fatal_cnt, warn_cnt)
+    return updated
+  finally
+    call winrestview(_view)
+  endtry
 endfunction
 
 command! -nargs=0 TodoLint call todo#lint()
