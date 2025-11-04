@@ -389,6 +389,27 @@ function! todo#lint() abort
   echom printf('[todo][lint] fatal=%d warn=%d', fatal_cnt, warn_cnt)
 endfunction
 
+command! -nargs=0 TodoGotoDetails call todo#details_goto()
+function! todo#details_goto() abort
+  let line = getline('.')
+  let id = matchstr(line, '\<T\d\{5}\>')
+  if empty(id)
+    let id = matchstr(line, '^\s*###\s\+\zsT\d\{5}\ze\s*$')
+  endif
+  if empty(id)
+    echom '[todo] task id not found on this line'
+    return
+  endif
+
+  let lnum = s:find_heading_line(3, id)
+  if lnum == 0
+    echom '[todo] DETAILS block not found: ' . id
+    return
+  endif
+
+  call cursor(lnum, 1)
+endfunction
+
 " =============================================================================
 "   Hook
 " =============================================================================

@@ -14,12 +14,13 @@ Vim でシンプルにタスク管理をするためのプラグインです。
 
 ## コマンド一覧
 
-| コマンド      | 内容                               |
-| ------------- | ---------------------------------- |
-| `:TodoNew`    | 新しいタスクを追加                 |
-| `:TodoToggle` | 現在行のタスクの完了状態を切り替え |
-| `:TodoSync`   | INBOX と DETAILS を同期            |
-| `:TodoLint`   | DETAILS の構造チェック             |
+| コマンド           | 内容                               |
+| ------------------ | ---------------------------------- |
+| `:TodoNew`         | 新しいタスクを追加                 |
+| `:TodoToggle`      | 現在行のタスクの完了状態を切り替え |
+| `:TodoSync`        | INBOX と DETAILS を同期            |
+| `:TodoGotoDetails` | 対応する DETAILS への移動          |
+| `:TodoLint`        | DETAILS の構造チェック             |
 
 ## キーマッピング例
 
@@ -29,6 +30,7 @@ Vim でシンプルにタスク管理をするためのプラグインです。
 nnoremap <silent> <Leader>tn :TodoNew<CR>
 nnoremap <silent> <Leader>tt :TodoToggle<CR>
 nnoremap <silent> <Leader>ts :TodoSync<CR>
+nnoremap <silent> <Leader>gd :TodoGotoDetails<CR>
 ```
 
 ## ファイルタイプ
