@@ -5,33 +5,78 @@ let g:loaded_todo = 1
 "   Utility
 " =============================================================================
 
+function! s:is_task_line(text) abort
+  return a:text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+T\d\{5}\>'
+endfunction
+
+function! s:extract_id(text) abort
+  return matchstr(a:text, '\<T\d\{5}\>')
+endfunction
+
 function! s:find_heading_line(level, name) abort
   let hashes = repeat('#', a:level)
   let pat = '^' . hashes . '\s*' . escape(a:name, '\') . '\s*$'
   let lines = getbufline(bufnr('%'), 1, '$')
   for i in range(0, len(lines)-1)
-    if lines[i] =~? pat
-      return i + 1
-    endif
+    if lines[i] =~? pat | return i + 1 | endif
   endfor
   return 0
+endfunction
+
+function! s:ensure_section(name) abort
+  let lnum = s:find_heading_line(2, a:name)
+  if lnum > 0 | return lnum | endif
+
+  let last = line('$')
+  if last > 0 && getline(last) !~# '^\s*$'
+    call append(last, '')
+    let last += 1
+  endif
+  call append(last, '## ' . a:name)
+  return last + 1
+endfunction
+
+function! s:find_taskline_for_id(id) abort
+  let details = s:heading_block_range(2, 'DETAILS')
+  let has_details = details.ok
+  let start_ignore = has_details ? details.start : -1
+  let end_ignore   = has_details ? details.end   : -1
+
+  let pat = '\<'. escape(a:id, '\') .'\>'
+  for lnum in range(1, line('$'))
+    if has_details && lnum >= start_ignore && lnum <= end_ignore
+      continue
+    endif
+    let text = getline(lnum)
+    if text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+' && text =~# pat
+      return lnum
+    endif
+  endfor
+
+  return 0
+endfunction
+
+function! s:format_task_line(id, kvs) abort
+  let done_val = get(a:kvs, 'done', '')
+  let checkbox = empty(done_val) ? '[ ]' : '[x]'
+  let due_val = get(a:kvs, 'due', '')
+  let due = empty(due_val) ? '----------' : due_val
+  let title = get(a:kvs, 'title', '')
+  return printf('- %s %s %s %s', checkbox, a:id, due, title)
 endfunction
 
 " 見出しブロックの範囲を返す（開始行〜次の見出し直前）
 " 戻り値: {'ok':1, 'start':N, 'end':M}  or {'ok':0}
 function! s:heading_block_range(level, name) abort
-  " 1) 開始行（### name など）を見つける
   let start = s:find_heading_line(a:level, a:name)
   if start == 0
     return {'ok': 0}
   endif
 
-  " 2) 次の「レベル以上」の見出しで終端（同レベル or 上位レベル）
   let lines = getbufline(bufnr('%'), 1, '$')
   let end = len(lines)
   for l in range(start + 1, end)
     if lines[l - 1] =~# '^#\+'
-      " 先頭の # の数を数える
       let h = matchstr(lines[l - 1], '^#\+')
       if strlen(h) <= a:level
         let end = l - 1
@@ -43,8 +88,51 @@ function! s:heading_block_range(level, name) abort
   return {'ok': 1, 'start': start, 'end': end}
 endfunction
 
-" DETAILS ブロック (### {task_id}) のヘッダに key:value を設定する
-" 既存キーは上書き、無ければ追記。空文字なら 'key:' を残す。
+function! s:list_tasks_by_section() abort
+  let result = []
+  let current_section = ''
+
+  for lnum in range(1, line('$'))
+    let text = getline(lnum)
+
+    if text =~# '^##\s\+\S'
+      let raw = matchstr(text, '^##\s\+\zs.*')
+      let current_section = trim(raw)
+      continue
+    endif
+
+    if s:is_task_line(text)
+      let id = s:extract_id(text)
+      call add(result, {
+            \ 'lnum': lnum,
+            \ 'section': current_section,
+            \ 'id': id
+            \ })
+    endif
+  endfor
+
+  return result
+endfunction
+
+function! s:move_taskline_to_section(lnum, name) abort
+  let line_text = getline(a:lnum)
+  if empty(line_text) | return | endif
+
+  call deletebufline(bufnr('%'), a:lnum)
+
+  call s:ensure_section(a:name)
+  let range = s:heading_block_range(2, a:name)
+  if !range.ok | return | endif
+
+  let insert_at = range.end
+  if getline(insert_at) !~# '^\s*$'
+    call append(insert_at, '')
+    let insert_at += 1
+  endif
+
+  call append(insert_at, line_text)
+endfunction
+
 function! s:detail_set(task_id, key, value) abort
   let block = s:heading_block_range(3, a:task_id)
   if !block.ok
@@ -62,10 +150,11 @@ function! s:detail_set(task_id, key, value) abort
   while line_num <= block_end
     let text = getline(line_num)
     let is_blank_line   = (text =~# '^\s*$')
-    let is_kv_line      = (text =~# '^\w\+:\s*')
+    let is_kv_line      = (text =~# '^\s*\w\+:\s*')
     let is_non_kv_line  = (!is_kv_line && !is_blank_line)
 
-    if is_blank_line || is_non_kv_line | break | endif
+    if is_blank_line  | break | endif
+    if is_non_kv_line | break | endif
 
     if header_start == 0
       let header_start = line_num
@@ -80,7 +169,7 @@ function! s:detail_set(task_id, key, value) abort
     " 既存キーの上書きまたは追記
     for current in range(header_start, header_end)
       let line_text = getline(current)
-      let matches_key = (line_text =~# '^' . escape(a:key, '\') . ':\s*')
+      let matches_key = (line_text =~# '^\s*' . escape(a:key, '\') . ':\s*')
       if matches_key
         call setline(current, formatted_line)
         return 1
@@ -182,19 +271,35 @@ function! s:details_parse() abort
       let id_lnum = lnum
 
       if task_id !~# '^T\d\{5}$'
-        call add(errors, {'severity':'fatal','id':'','reason':'invalid id','lnum': id_lnum})
+        call add(errors, {
+              \ 'severity': 'fatal',
+              \ 'id': task_id,
+              \ 'reason': 'invalid id',
+              \ 'lnum': id_lnum,
+              \ })
         let lnum += 1
         continue
       endif
+
       if has_key(items, task_id)
-        call add(errors, {'severity':'fatal','id': task_id,'reason':'duplicate id','lnum': id_lnum})
+        call add(errors, {
+              \ 'severity': 'fatal',
+              \ 'id': task_id,
+              \ 'reason': 'duplicate id',
+              \ 'lnum': id_lnum,
+              \ })
         let lnum += 1
         continue
       endif
 
       let block = s:heading_block_range(3, task_id)
       if !block.ok
-        call add(errors, {'severity':'fatal','id': task_id,'reason':'block not found','lnum': id_lnum})
+        call add(errors, {
+              \ 'severity': 'fatal',
+              \ 'id': task_id,
+              \ 'reason': 'block not found',
+              \ 'lnum': id_lnum,
+              \ })
         let lnum += 1
         continue
       endif
@@ -219,6 +324,44 @@ function! s:details_parse() abort
     endif
     let lnum += 1
   endwhile
+
+  for id in keys(items)
+    let kv   = items[id]
+    let lnum = s:find_heading_line(3, id)
+
+    if !has_key(kv, 'title') || empty(get(kv, 'title', ''))
+      call add(errors, {
+            \ 'severity': 'fatal',
+            \ 'id': id,
+            \ 'reason': 'title missing',
+            \ 'lnum': lnum,
+            \ })
+    endif
+
+    if has_key(kv, 'due')
+      let v = get(kv, 'due', '')
+      if !empty(v) && v !~# '^\d\{4}-\d\{2}-\d\{2}$'
+        call add(errors, {
+              \ 'severity': 'fatal',
+              \ 'id': id,
+              \ 'reason': 'invalid due',
+              \ 'lnum': lnum,
+              \ })
+      endif
+    endif
+
+    if has_key(kv, 'done')
+      let v = get(kv, 'done', '')
+      if !empty(v) && v !~# '^\d\{4}-\d\{2}-\d\{2}$'
+        call add(errors, {
+              \ 'severity': 'warn',
+              \ 'id': id,
+              \ 'reason': 'invalid done',
+              \ 'lnum': lnum,
+              \ })
+      endif
+    endif
+  endfor
 
   return {'items': items, 'errors': errors}
 endfunction
@@ -266,13 +409,12 @@ endfunction
 command! TodoToggle call todo#task_toggle()
 function! todo#task_toggle() abort
   let line_text = getline('.')
-  let is_task_line = (line_text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+T\d\{5}\>')
-  if !is_task_line
+  if !s:is_task_line(line_text)
     echom '[todo] not a task line'
     return
   endif
 
-  let task_id = matchstr(line_text, '\<T\d\{5}\>')
+  let task_id = s:extract_id(line_text)
   let parsed = s:details_parse()
 
   if !has_key(parsed.items, task_id)
@@ -292,49 +434,81 @@ command! -nargs=0 TodoSync call todo#sync()
 function! todo#sync() abort
   let _view = winsaveview()
   try
-    let result = s:details_parse()
+    let parsed = s:details_parse()
+    let items  = parsed.items
+    let errors = parsed.errors
 
-    let warn_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "warn"'))
-    let fatal_cnt = len(filter(copy(result.errors), 'v:val.severity ==# "fatal"'))
-    for e in result.errors
-      let sev = e.severity
-      let id = get(e, 'id', '')
-      let lnum = get(e, 'lnum', 0)
-      let reason = e.reason
-      echom printf('[todo][%s] %s %s (ln=%d)', sev, empty(id) ? '-' : id, reason, lnum)
+    " Check Errors
+    let warn_cnt  = len(filter(copy(errors), 'v:val.severity ==# "warn"'))
+    let fatal_cnt = len(filter(copy(errors), 'v:val.severity ==# "fatal"'))
+    for e in errors
+      echom printf('[todo][%s] %s %s (ln=%d)',
+            \ e.severity,
+            \ empty(get(e, 'id', '')) ? '-' : e.id,
+            \ e.reason,
+            \ get(e, 'lnum', 0))
     endfor
-
     if fatal_cnt > 0
       echom printf('[todo] synced: 0 (fatal=%d warn=%d)', fatal_cnt, warn_cnt)
       return 0
     endif
 
     let details_range = s:heading_block_range(2, 'DETAILS')
-    let has_details = details_range.ok
+    let has_details   = details_range.ok
 
+
+    " 1st pass: 行内容の同期 (checkbox / due / title)
     let updated = 0
     for lnum in range(1, line('$'))
-      if has_details && lnum >= details_range.start && lnum <= details_range.end
+      if has_details && details_range.start <= lnum && lnum <= details_range.end
         continue
       endif
 
       let text = getline(lnum)
-      if text =~# '^\s*-\s*\[\s*[ xX]\s*\]\s\+T\d\{5}\>'
-        let id = matchstr(text, '\<T\d\{5}\>')
-        if has_key(result.items, id)
-          let kvs = result.items[id]
-          let checkbox = empty(get(kvs, 'done', '')) ? '[ ]' : '[x]'
-          let due_val = get(kvs, 'due', '')
-          let due = empty(due_val) ? '----------' : due_val
-          let title = get(kvs, 'title', '')
-          let new_line = printf('- %s %s %s %s', checkbox, id, due, title)
-          if new_line !=# text
-            call setline(lnum, new_line)
-            let updated += 1
-          endif
-        endif
+      if !s:is_task_line(text) | continue | endif
+      let id = s:extract_id(text)
+      if !has_key(items, id) | colntinue | endif
+
+      let new_line = s:format_task_line(id, items[id])
+      if new_line !=# text
+        call setline(lnum, new_line)
+        let updated += 1
       endif
     endfor
+
+    " 2nd pass: done が入っているタスクを DONE セクションへ移動
+    let done_range = s:heading_block_range(2, 'DONE')
+    let has_done   = done_range.ok
+    let to_move    = []
+
+    for lnum in range(1, line('$'))
+      if has_details && details_range.start <= lnum && lnum <= details_range.end
+        continue
+      endif
+
+      let text = getline(lnum)
+      if !s:is_task_line(text) | continue | endif
+      let id = s:extract_id(text)
+      if !has_key(items, id) | continue | endif
+
+      let kvs      = items[id]
+      let done_val = get(kvs, 'done', '')
+      if empty(done_val) | continue | endif
+
+      if has_done && done_range.start <= lnum && lnum <= done_range.end
+        continue
+      endif
+
+      call add(to_move, lnum)
+    endfor
+
+    if !empty(to_move)
+      call sort(to_move, 'n')
+      call reverse(to_move)
+      for lnum in to_move
+        call s:move_taskline_to_section(lnum, 'DONE')
+      endfor
+    endif
 
     echom printf('[todo] synced: %d (fatal=%d warn=%d)', updated, fatal_cnt, warn_cnt)
     return updated
@@ -346,32 +520,9 @@ endfunction
 command! -nargs=0 TodoLint call todo#lint()
 function! todo#lint() abort
   let parsed = s:details_parse()
-  let errors = copy(parsed.errors)
+  let errors = parsed.errors
 
-  for id in keys(parsed.items)
-    let kv = parsed.items[id]
-    let lnum = s:find_heading_line(3, id)
-
-    if !has_key(kv, 'title') || empty(get(kv, 'title', ''))
-      call add(errors, {'severity':'fatal','id': id,'reason':'title missing','lnum': lnum})
-    endif
-
-    if has_key(kv, 'due')
-      let v = get(kv, 'due', '')
-      if !empty(v) && v !~# '^\d\{4}-\d\{2}-\d\{2}$'
-        call add(errors, {'severity':'fatal','id': id,'reason':'invalid due','lnum': lnum})
-      endif
-    endif
-
-    if has_key(kv, 'done')
-      let v = get(kv, 'done', '')
-      if !empty(v) && v !~# '^\d\{4}-\d\{2}-\d\{2}$'
-        call add(errors, {'severity':'warn','id': id,'reason':'invalid done','lnum': lnum})
-      endif
-    endif
-  endfor
-
-  let warn_cnt = len(filter(copy(errors), 'v:val.severity ==# "warn"'))
+  let warn_cnt  = len(filter(copy(errors), 'v:val.severity ==# "warn"'))
   let fatal_cnt = len(filter(copy(errors), 'v:val.severity ==# "fatal"'))
 
   if empty(errors)
@@ -391,11 +542,7 @@ endfunction
 
 command! -nargs=0 TodoGotoDetails call todo#details_goto()
 function! todo#details_goto() abort
-  let line = getline('.')
-  let id = matchstr(line, '\<T\d\{5}\>')
-  if empty(id)
-    let id = matchstr(line, '^\s*###\s\+\zsT\d\{5}\ze\s*$')
-  endif
+  let id = s:extract_id(getline('.'))
   if empty(id)
     echom '[todo] task id not found on this line'
     return
@@ -416,35 +563,12 @@ endfunction
 
 augroup todo_autosync
   autocmd!
-  autocmd BufWritePre * call todo#sync()
+  autocmd FileType todo call s:todo_setup_buf()
 augroup END
 
-" =============================================================================
-"   Debug
-" =============================================================================
-
-command! -nargs=0 TodoDebugDetails call todo#debug_details()
-function! todo#debug_details() abort
-  let r = s:details_parse()
-  let ids = sort(keys(r.items))
-  let due_placeholder = get(g:, 'todo_due_placeholder', '----------')
-
-  for id in ids
-    let it = r.items[id]
-    let due = empty(it.due) ? due_placeholder : it.due
-    echom printf('[todo] %s | due=%s | title=%s', id, due, it.title)
-  endfor
-
-  for e in r.errors
-    let sev = e.severity
-    let id = get(e, 'id', '')
-    let lnum = get(e, 'lnum', 0)
-    let reason = e.reason
-    echom printf('[todo][%s] %s %s (lnum=%d)', sev, empty(id) ? '-' : id, reason, lnum)
-  endfor
-
-  echom printf('[todo] entries=%d warnings=%d errors=%d',
-        \ len(ids),
-        \ len(filter(copy(r.errors), 'v:val.severity ==# "warn"')),
-        \ len(filter(copy(r.errors), 'v:val.severity ==# "fatal"')))
+function! s:todo_setup_buf() abort
+  augroup todo_autosync_local
+    autocmd! * <buffer>
+    autocmd BufWritePre <buffer> call todo#sync()
+  augroup END
 endfunction
